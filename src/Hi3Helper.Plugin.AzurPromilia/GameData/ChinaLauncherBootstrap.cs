@@ -82,7 +82,11 @@ internal static class ChinaLauncherBootstrap
         }
     }
 
-    internal static ChinaGameReleaseSource.LauncherConfiguration? ReadCachedConfiguration(CancellationToken token)
+    internal static ChinaGameReleaseSource.LauncherConfiguration? ReadCachedConfiguration(CancellationToken token) =>
+        ReadCachedConfiguration(CachePrefix, Publisher, ChinaGameReleaseSource.IsChinaConfiguration, token);
+
+    internal static ChinaGameReleaseSource.LauncherConfiguration? ReadCachedConfiguration(string cachePrefix, string publisher,
+        Func<ChinaGameReleaseSource.LauncherConfiguration, bool> matchesChannel, CancellationToken token)
     {
         string? cache = GetDefaultCacheDirectory();
         if (cache is null || !Directory.Exists(cache))
@@ -90,12 +94,12 @@ internal static class ChinaLauncherBootstrap
 
         try
         {
-            foreach (string installer in Directory.EnumerateFiles(cache, CachePrefix + "*.exe")
+            foreach (string installer in Directory.EnumerateFiles(cache, cachePrefix + "*.exe")
                          .OrderByDescending(File.GetLastWriteTimeUtc))
             {
                 token.ThrowIfCancellationRequested();
                 var configuration = ChinaGameReleaseSource.ReadLocalConfiguration(() => installer,
-                    path => RequireConfiguration(path, Publisher, ChinaGameReleaseSource.IsChinaConfiguration));
+                    path => RequireConfiguration(path, publisher, matchesChannel));
                 if (configuration is not null)
                     return configuration;
             }
@@ -104,7 +108,7 @@ internal static class ChinaLauncherBootstrap
         return null;
     }
 
-    private static string? GetDefaultCacheDirectory()
+    internal static string? GetDefaultCacheDirectory()
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return string.IsNullOrEmpty(localAppData) ? null

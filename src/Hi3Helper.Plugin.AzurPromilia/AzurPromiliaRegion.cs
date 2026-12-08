@@ -52,7 +52,8 @@ internal sealed record AzurPromiliaRegion(
         JapanLauncherContentSource.LoadAsync,
         new OfficialLauncherIdentity("AZUPRO_JP_Gamelauncher.exe", "AZUPRO_JP_Gamelauncher", "Yostar, Inc."),
         KoreanName: "일본", NativeGameExecutable: "AzurPromiliaJP.exe",
-        LoadGameInstallPlan: JapanGameReleaseSource.LoadAsync);
+        LoadGameInstallPlan: JapanGameReleaseSource.LoadAsync,
+        LoadGameVersion: JapanGameReleaseSource.LoadVersionAsync);
 
     internal static AzurPromiliaRegion Taiwan { get; } = new(
         "AzurPromiliaTW", "Taiwan", "台服", "台湾版", "zh-TW", "JIMI",
@@ -62,7 +63,8 @@ internal sealed record AzurPromiliaRegion(
         TaiwanLauncherContentSource.LoadAsync,
         new OfficialLauncherIdentity("launcher.exe", "藍色星原：旅謠", "JIMI PTE. LTD.", VersionedDirectory: true),
         KoreanName: "대만", NativeGameExecutable: "AzurPromilia.exe", ManjuuGameDirectoryName: "AzurPromilia_TC_game",
-        LoadGameInstallPlan: TaiwanGameReleaseSource.LoadAsync);
+        LoadGameInstallPlan: TaiwanGameReleaseSource.LoadAsync,
+        LoadGameVersion: TaiwanGameReleaseSource.LoadVersionAsync);
 
     // Expose only mainland China, Japan and Taiwan presets.
     internal static IReadOnlyList<AzurPromiliaRegion> All { get; } = [China, Japan, Taiwan];

@@ -48,21 +48,28 @@ internal static class ChinaGameReleaseSource
         return await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
     }
 
-    internal static async Task<Version> LoadVersionAsync(HttpClient http, LauncherConfiguration configuration,
+    internal static Task<Version> LoadVersionAsync(HttpClient http, LauncherConfiguration configuration,
         CancellationToken token)
     {
         if (!IsChinaConfiguration(configuration))
             throw new InvalidDataException("The publisher launcher configuration is for a different channel.");
 
+        return LoadManjuuVersionAsync(http, configuration, ApiOrigins, "zh", GameFolder, Executable, token);
+    }
+
+    internal static async Task<Version> LoadManjuuVersionAsync(HttpClient http, LauncherConfiguration configuration,
+        IReadOnlyList<Uri> origins, string language, string gameFolder, string executable, CancellationToken token)
+    {
         Exception? lastFailure = null;
-        foreach (Uri origin in ApiOrigins)
+        foreach (Uri origin in origins)
         {
             token.ThrowIfCancellationRequested();
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
             attempt.CancelAfter(TimeSpan.FromSeconds(2));
             try
             {
-                return Version.Parse(await GetReleaseVersionAsync(http, origin, configuration, attempt.Token).ConfigureAwait(false));
+                return Version.Parse(await GetReleaseVersionAsync(http, origin, configuration, language, gameFolder,
+                    executable, attempt.Token).ConfigureAwait(false));
             }
             catch (Exception error) when (GameCdn.IsTransferFailure(error, token) || error is JsonException ||
                 error is OperationCanceledException && attempt.IsCancellationRequested && !token.IsCancellationRequested)
@@ -72,7 +79,7 @@ internal static class ChinaGameReleaseSource
         }
 
         token.ThrowIfCancellationRequested();
-        throw new InvalidDataException("The mainland China game version is unavailable from the publisher.", lastFailure);
+        throw new InvalidDataException($"The game version for {gameFolder} is unavailable from the publisher.", lastFailure);
     }
 
     internal static T? ReadLocalConfiguration<T>(Func<string?> find, Func<string, T> read, Predicate<T>? matches = null)
@@ -104,7 +111,8 @@ internal static class ChinaGameReleaseSource
             token.ThrowIfCancellationRequested();
             try
             {
-                string version = await GetReleaseVersionAsync(http, origin, configuration, token).ConfigureAwait(false);
+                string version = await GetReleaseVersionAsync(http, origin, configuration, "zh", GameFolder,
+                    Executable, token).ConfigureAwait(false);
 
                 using JsonDocument packages = await GetAsync(http, origin, PackagePath, configuration, "zh", true, token)
                     .ConfigureAwait(false);
@@ -123,14 +131,14 @@ internal static class ChinaGameReleaseSource
         throw new InvalidDataException("The mainland China game release is unavailable from the publisher.", lastFailure);
     }
 
-    private static async Task<string> GetReleaseVersionAsync(HttpClient http, Uri origin, LauncherConfiguration configuration,
-        CancellationToken token)
+    internal static async Task<string> GetReleaseVersionAsync(HttpClient http, Uri origin, LauncherConfiguration configuration,
+        string language, string gameFolder, string executable, CancellationToken token)
     {
-        using JsonDocument summary = await GetAsync(http, origin, VersionPath, configuration, "zh", false, token)
+        using JsonDocument summary = await GetAsync(http, origin, VersionPath, configuration, language, false, token)
             .ConfigureAwait(false);
         JsonElement release = RequireReleased(summary.RootElement);
-        if (Text(release, "gameFolderName") != GameFolder || Text(release, "launchEntry") != Executable)
-            throw new InvalidDataException("The publisher's release does not identify the mainland China game.");
+        if (Text(release, "gameFolderName") != gameFolder || Text(release, "launchEntry") != executable)
+            throw new InvalidDataException("The publisher's release does not identify the selected game.");
 
         return Text(release, "versionCode");
     }

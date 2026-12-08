@@ -54,14 +54,11 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
             return 0;
 
         string path = EnsureAndGetGamePath();
-        bool onDemand = _manager.LoadsInstallPlanOnDemand;
-        SizeSnapshot? prepared = onDemand ? Volatile.Read(ref _sizeSnapshot) : Interlocked.Exchange(ref _sizeSnapshot, null);
-        if (onDemand && prepared is not null && prepared.Matches(path, kind))
+        SizeSnapshot? prepared = Volatile.Read(ref _sizeSnapshot);
+        if (prepared is not null && prepared.Matches(path, kind))
             return prepared.Downloaded;
 
         GameInstallPlan plan = await _manager.GetInstallPlanAsync(token).ConfigureAwait(false);
-        if (prepared is not null && prepared.Matches(path, kind) && ReferenceEquals(prepared.Plan, plan))
-            return prepared.Downloaded;
         return (await _nativeInstaller.GetDownloadSizesAsync(path, plan, token).ConfigureAwait(false)).Downloaded;
     }
 
@@ -94,7 +91,7 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
         SizeSnapshot? snapshot = Interlocked.Exchange(ref _sizeSnapshot, null);
         string path = EnsureAndGetGamePath();
         state?.Invoke(InstallProgressState.Preparing);
-        GameInstallPlan plan = _manager.LoadsInstallPlanOnDemand && snapshot is not null && snapshot.Matches(path, kind)
+        GameInstallPlan plan = snapshot is not null && snapshot.Matches(path, kind)
             ? snapshot.Plan
             : await _manager.GetInstallPlanAsync(token).ConfigureAwait(false);
         state?.Invoke(InstallProgressState.Download);

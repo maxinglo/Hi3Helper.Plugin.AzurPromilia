@@ -71,6 +71,11 @@ internal static class OverseasGameReleaseTests
         });
         using var http = new HttpClient(handler);
         var configuration = new JapanGameReleaseSource.LauncherConfiguration(new Version(1, 8, 1), "fixture");
+        Version reported = await JapanGameReleaseSource.LoadVersionAsync(http, configuration, CancellationToken.None);
+        Require(reported == new Version(1, 0, 2) &&
+                handler.Paths.SequenceEqual(["/api/launcher/game/config"]),
+            "The Japanese home page must request version metadata only.");
+
         GameInstallPlan plan = await JapanGameReleaseSource.LoadAsync(http, configuration, CancellationToken.None);
         Require(plan.Profile == "AzurPromiliaJP" && plan.Version == new Version(1, 0, 2) &&
             plan.BaseUris.SequenceEqual([new Uri($"https://{cdn}/JP-game/"), new Uri($"https://{mirror}/JP-game/")]) &&
@@ -128,6 +133,11 @@ internal static class OverseasGameReleaseTests
         Require(ChinaGameReleaseSource.ReadLocalConfiguration(() => "fixture", _ => configuration,
             ChinaGameReleaseSource.IsChinaConfiguration) is null,
             "A local launcher from another region must be ignored in favor of its published installer.");
+        Version reported = await TaiwanGameReleaseSource.LoadVersionAsync(http, configuration, CancellationToken.None);
+        Require(reported == new Version(1, 0, 0, 4) &&
+                handler.Paths.SequenceEqual(["/pc-launcher/client/gameversion/config"]),
+            "The Taiwan home page must request version metadata only.");
+
         Uri installer = await TaiwanGameReleaseSource.FindInstallerAsync(http, CancellationToken.None);
         GameInstallPlan plan = await TaiwanGameReleaseSource.LoadAsync(http, configuration, CancellationToken.None);
         Require(installer == new Uri($"https://{cdn}{installerPath}") && plan.Profile == "AzurPromiliaTW" &&
@@ -192,10 +202,14 @@ internal static class OverseasGameReleaseTests
 
     private sealed class ReleaseFixture(Func<Uri, HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
+        internal List<string> Paths { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            return Task.FromResult(respond(request.RequestUri!, request));
+            Uri uri = request.RequestUri!;
+            Paths.Add(uri.AbsolutePath);
+            return Task.FromResult(respond(uri, request));
         }
     }
 }

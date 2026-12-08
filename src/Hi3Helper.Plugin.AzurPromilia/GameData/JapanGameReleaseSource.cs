@@ -38,14 +38,7 @@ internal static class JapanGameReleaseSource
     internal static async Task<GameInstallPlan> LoadAsync(HttpClient http, LauncherConfiguration configuration,
         CancellationToken token)
     {
-        using JsonDocument gameDocument = await GetApiAsync(http, configuration, "/api/launcher/game/config", token)
-            .ConfigureAwait(false);
-        JsonElement game = RequireData(gameDocument.RootElement);
-        string currentVersion = Text(game, "game_latest_version");
-        string packagePath = Text(game, "game_latest_file_path");
-        if (!Version.TryParse(currentVersion, out Version? version) || !IsRelativePath(packagePath) ||
-            Text(game, "game_start_exe_name") != Executable)
-            throw new InvalidDataException("Yostar did not identify its current Japanese game release.");
+        var (version, currentVersion, packagePath) = await GetReleaseAsync(http, configuration, token).ConfigureAwait(false);
 
         string query = $"?version={Uri.EscapeDataString(currentVersion)}&file_path={Uri.EscapeDataString(packagePath)}";
         using JsonDocument manifestDocument = await GetApiAsync(http, configuration, "/api/launcher/game/config/json" + query,
@@ -62,6 +55,47 @@ internal static class JapanGameReleaseSource
         byte[] bytes = await ReadResponseAsync(http, request, ManifestLimit, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return ParseManifest(bytes, version, roots);
+    }
+
+    internal static async Task<Version?> LoadVersionAsync(HttpClient http, CancellationToken token,
+        Func<string?> findVerifiedLauncherDirectory)
+    {
+        token.ThrowIfCancellationRequested();
+        LauncherConfiguration? configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
+            findVerifiedLauncherDirectory, ReadLauncherConfiguration)
+            ?? await JapanLauncherBootstrap.ReadCachedConfigurationAsync(token).ConfigureAwait(false);
+        return configuration is null ? null : await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
+    }
+
+    internal static async Task<Version> LoadVersionAsync(HttpClient http, LauncherConfiguration configuration,
+        CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            var release = await GetReleaseAsync(http, configuration, timeout.Token).ConfigureAwait(false);
+            return release.Version;
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Yostar returned unreadable Japanese game release data.", error);
+        }
+    }
+
+    private static async Task<(Version Version, string VersionText, string PackagePath)> GetReleaseAsync(HttpClient http,
+        LauncherConfiguration configuration, CancellationToken token)
+    {
+        using JsonDocument gameDocument = await GetApiAsync(http, configuration, "/api/launcher/game/config", token)
+            .ConfigureAwait(false);
+        JsonElement game = RequireData(gameDocument.RootElement);
+        string currentVersion = Text(game, "game_latest_version");
+        string packagePath = Text(game, "game_latest_file_path");
+        if (!Version.TryParse(currentVersion, out Version? version) || !IsRelativePath(packagePath) ||
+            Text(game, "game_start_exe_name") != Executable)
+            throw new InvalidDataException("Yostar did not identify its current Japanese game release.");
+
+        return (version, currentVersion, packagePath);
     }
 
     internal static GameInstallPlan ParseManifest(ReadOnlyMemory<byte> bytes, Version version, IReadOnlyList<Uri> roots)

@@ -12,8 +12,6 @@ namespace Hi3Helper.Plugin.AzurPromilia;
 internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region) : GameManagerBase
 {
     private readonly OfficialLauncherLocator _locator = new(region);
-    private GameInstallPlan? _installPlan;
-    private GameReleaseRequest<GameInstallPlan>? _releaseRequest;
     private GameReleaseRequest<Version?>? _versionRequest;
 
     protected override HttpClient ApiResponseHttpClient { get; set; } = new(new SocketsHttpHandler { AllowAutoRedirect = false });
@@ -28,7 +26,6 @@ internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region)
         : _locator.FindCandidate(CurrentGameInstallPath) is not null;
 
     internal bool UsesNativeInstallation => region.LoadGameInstallPlan is not null;
-    internal bool LoadsInstallPlanOnDemand => region.LoadGameVersion is not null;
 
     private string? OfficialGameDirectoryName => region.ManjuuGameDirectoryName ??
         (region.ProfileName == AzurPromiliaRegion.Japan.ProfileName ? JapanGameReleaseSource.GameTag : null);
@@ -36,10 +33,6 @@ internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region)
     internal async Task<GameInstallPlan> GetInstallPlanAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!LoadsInstallPlanOnDemand)
-            return Volatile.Read(ref _installPlan)
-                ?? throw new InvalidOperationException("The publisher's game release information is unavailable.");
-
         GameInstallPlan plan = await LoadVerifiedInstallPlanAsync(token).ConfigureAwait(false);
         ApiGameVersion = new GameVersion(plan.Version.ToString());
         return plan;
@@ -76,25 +69,12 @@ internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region)
     protected override async Task<int> InitAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!UsesNativeInstallation)
+        if (!UsesNativeInstallation || region.LoadGameVersion is not { } loadVersion)
             return 0;
 
         try
         {
-            if (region.LoadGameVersion is { } loadVersion)
-            {
-                await RefreshVersionAsync(loadVersion, token).ConfigureAwait(false);
-            }
-            else
-            {
-                GameReleaseRequest<GameInstallPlan> request;
-                using (ThisInstanceLock.EnterScope())
-                    request = _releaseRequest ??= new GameReleaseRequest<GameInstallPlan>(LoadVerifiedInstallPlanAsync);
-                GameInstallPlan plan = await request.GetAsync(token).ConfigureAwait(false);
-                token.ThrowIfCancellationRequested();
-                ApiGameVersion = new GameVersion(plan.Version.ToString());
-                Volatile.Write(ref _installPlan, plan);
-            }
+            await RefreshVersionAsync(loadVersion, token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException ||
                                       error is OperationCanceledException && !token.IsCancellationRequested)
@@ -200,8 +180,6 @@ internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region)
     {
         using (ThisInstanceLock.EnterScope())
         {
-            _releaseRequest?.Dispose();
-            _releaseRequest = null;
             _versionRequest?.Dispose();
             _versionRequest = null;
         }

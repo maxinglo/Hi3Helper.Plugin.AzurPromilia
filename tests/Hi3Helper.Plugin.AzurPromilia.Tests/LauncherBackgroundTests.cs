@@ -48,9 +48,17 @@ internal static class LauncherBackgroundTests
             const string incomplete = Cdn + "video/next/incomplete.mp4";
             await WriteCacheAsync(cache, nextStill, incomplete);
             await InitializeAsync(media);
-            Require(GetBackgroundPaths(media, nextStill) == (next.Still, incomplete) &&
-                    Directory.GetFiles(downloadedMedia).Length == 4,
-                "An incomplete video must keep the still usable and leave no published file or temporary payload.");
+            VerifyStillOnly(media, next.Still);
+            Require(Directory.GetFiles(downloadedMedia).Length == 4,
+                "An incomplete video must leave no published file or temporary payload.");
+
+            const string slowVideo = Cdn + "video/next/slow.mp4";
+            await WriteCacheAsync(cache, nextStill, slowVideo);
+            await InitializeAsync(media);
+            VerifyStillOnly(media, next.Still);
+            handler.CompleteSlowVideo.TrySetResult();
+            await InitializeAsync(media);
+            VerifyPreparedBackground(media, nextStill, slowVideo);
 
             foreach ((string? still, string? video) in new (string?, string?)[]
             {
@@ -77,7 +85,7 @@ internal static class LauncherBackgroundTests
             await WriteCacheAsync(cache, nextStill, nextVideo);
             await InitializeAsync(media);
             VerifyPreparedBackground(media, fallbackStill, fallbackVideo);
-            Require(handler.Requests == 7, "Invalid launcher cache URLs must not be requested and the public fallbacks must be reused.");
+            Require(handler.Requests == 8, "A slow video and the public fallbacks must be reused without duplicate downloads.");
         }
         finally
         {
@@ -102,6 +110,16 @@ internal static class LauncherBackgroundTests
         VerifyPreparedAsset(video, videoUrl);
         VerifyPreparedAsset(still, stillUrl);
         return (video, still);
+    }
+
+    private static void VerifyStillOnly(OfficialLauncherMedia media, string stillPath)
+    {
+        media.GetBackgroundFlag(out LauncherBackgroundFlag flag);
+        using var entries = PluginDisposableMemoryExtension.ToManagedSpan<LauncherPathEntry>(media.GetBackgroundEntries);
+        Require(flag == (LauncherBackgroundFlag.TypeIsImage | LauncherBackgroundFlag.IsSourceFile) && entries.Length == 1,
+            "A missing or slow video must not block the static background.");
+        using LauncherPathEntry still = entries[0];
+        Require(still.Path == stillPath, "The existing verified still must be reused.");
     }
 
     private static void VerifyPreparedAsset(string path, string source)
@@ -138,16 +156,19 @@ internal static class LauncherBackgroundTests
         private int _requests;
 
         internal int Requests => _requests;
+        internal TaskCompletionSource CompleteSlowVideo { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _requests);
             Uri uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/slow.mp4", StringComparison.Ordinal))
+                await CompleteSlowVideo.Task.WaitAsync(token);
             var content = new StringContent(uri.AbsoluteUri);
             if (uri.AbsolutePath.EndsWith("/incomplete.mp4", StringComparison.Ordinal))
                 content.Headers.ContentLength = 1024;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         }
     }
 }

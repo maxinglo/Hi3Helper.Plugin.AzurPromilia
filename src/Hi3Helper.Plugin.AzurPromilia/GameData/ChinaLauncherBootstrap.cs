@@ -37,10 +37,8 @@ internal static class ChinaLauncherBootstrap
         string cachePrefix, string publisher, Func<ChinaGameReleaseSource.LauncherConfiguration, bool> matchesChannel,
         CancellationToken token, string? cacheDirectory = null)
     {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrEmpty(cacheDirectory) && string.IsNullOrEmpty(localAppData))
-            throw new InvalidDataException("The publisher launcher cache directory is unavailable.");
-        string cache = Path.GetFullPath(cacheDirectory ?? Path.Combine(localAppData, "CollapseLauncher", "AzurPromilia", "PublisherLauncher"));
+        string cache = Path.GetFullPath(cacheDirectory ?? GetDefaultCacheDirectory()
+            ?? throw new InvalidDataException("The publisher launcher cache directory is unavailable."));
         await CacheLock.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -82,6 +80,35 @@ internal static class ChinaLauncherBootstrap
         {
             CacheLock.Release();
         }
+    }
+
+    internal static ChinaGameReleaseSource.LauncherConfiguration? ReadCachedConfiguration(CancellationToken token)
+    {
+        string? cache = GetDefaultCacheDirectory();
+        if (cache is null || !Directory.Exists(cache))
+            return null;
+
+        try
+        {
+            foreach (string installer in Directory.EnumerateFiles(cache, CachePrefix + "*.exe")
+                         .OrderByDescending(File.GetLastWriteTimeUtc))
+            {
+                token.ThrowIfCancellationRequested();
+                var configuration = ChinaGameReleaseSource.ReadLocalConfiguration(() => installer,
+                    path => RequireConfiguration(path, Publisher, ChinaGameReleaseSource.IsChinaConfiguration));
+                if (configuration is not null)
+                    return configuration;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    private static string? GetDefaultCacheDirectory()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return string.IsNullOrEmpty(localAppData) ? null
+            : Path.Combine(localAppData, "CollapseLauncher", "AzurPromilia", "PublisherLauncher");
     }
 
     internal static async Task<Uri> FindDownloadAsync(HttpClient http, CancellationToken token)

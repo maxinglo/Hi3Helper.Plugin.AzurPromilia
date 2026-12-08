@@ -23,9 +23,14 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
         }
     }
 
-    protected override Task<int> InitAsync(CancellationToken token) => token.IsCancellationRequested
-        ? Task.FromCanceled<int>(token)
-        : Task.FromResult(0);
+    protected override Task<int> InitAsync(CancellationToken token)
+    {
+        if (token.IsCancellationRequested)
+            return Task.FromCanceled<int>(token);
+
+        Interlocked.Exchange(ref _sizeSnapshot, null);
+        return Task.FromResult(0);
+    }
 
     protected override async Task<long> GetGameSizeAsyncInner(GameInstallerKind kind, CancellationToken token)
     {
@@ -34,9 +39,11 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
             return 0;
 
         string path = EnsureAndGetGamePath();
-        GameInstallPlan plan = _manager.RequireInstallPlan();
+        Interlocked.Exchange(ref _sizeSnapshot, null);
+        GameInstallPlan plan = await _manager.GetInstallPlanAsync(token).ConfigureAwait(false);
         var bytes = await _nativeInstaller.GetDownloadSizesAsync(path, plan, token).ConfigureAwait(false);
-        Interlocked.Exchange(ref _sizeSnapshot, new SizeSnapshot(path, plan, bytes.Downloaded));
+        token.ThrowIfCancellationRequested();
+        Interlocked.Exchange(ref _sizeSnapshot, new SizeSnapshot(path, kind, plan, bytes.Downloaded));
         return bytes.Total;
     }
 
@@ -47,22 +54,22 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
             return 0;
 
         string path = EnsureAndGetGamePath();
-        GameInstallPlan plan = _manager.RequireInstallPlan();
-        SizeSnapshot? snapshot = Interlocked.Exchange(ref _sizeSnapshot, null);
-        if (snapshot is not null && ReferenceEquals(snapshot.Plan, plan) &&
-            string.Equals(snapshot.Path, path, StringComparison.OrdinalIgnoreCase))
-        {
-            return snapshot.Downloaded;
-        }
+        bool onDemand = _manager.LoadsInstallPlanOnDemand;
+        SizeSnapshot? prepared = onDemand ? Volatile.Read(ref _sizeSnapshot) : Interlocked.Exchange(ref _sizeSnapshot, null);
+        if (onDemand && prepared is not null && prepared.Matches(path, kind))
+            return prepared.Downloaded;
 
+        GameInstallPlan plan = await _manager.GetInstallPlanAsync(token).ConfigureAwait(false);
+        if (prepared is not null && prepared.Matches(path, kind) && ReferenceEquals(prepared.Plan, plan))
+            return prepared.Downloaded;
         return (await _nativeInstaller.GetDownloadSizesAsync(path, plan, token).ConfigureAwait(false)).Downloaded;
     }
 
     protected override Task StartInstallAsyncInner(InstallProgressDelegate? progress, InstallProgressStateDelegate? state,
-        CancellationToken token) => InstallAsync(progress, state, token);
+        CancellationToken token) => InstallAsync(GameInstallerKind.Install, progress, state, token);
 
     protected override Task StartUpdateAsyncInner(InstallProgressDelegate? progress, InstallProgressStateDelegate? state,
-        CancellationToken token) => InstallAsync(progress, state, token);
+        CancellationToken token) => InstallAsync(GameInstallerKind.Update, progress, state, token);
 
     protected override Task StartPreloadAsyncInner(InstallProgressDelegate? progress, InstallProgressStateDelegate? state,
         CancellationToken token) => _nativeInstaller is null ? HandOffAsync(token)
@@ -74,8 +81,8 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
 
     public override void Dispose() => _assetClient?.Dispose();
 
-    private async Task InstallAsync(InstallProgressDelegate? progress, InstallProgressStateDelegate? state,
-        CancellationToken token)
+    private async Task InstallAsync(GameInstallerKind kind, InstallProgressDelegate? progress,
+        InstallProgressStateDelegate? state, CancellationToken token)
     {
         if (_nativeInstaller is null)
         {
@@ -84,10 +91,12 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
         }
 
         token.ThrowIfCancellationRequested();
-        Interlocked.Exchange(ref _sizeSnapshot, null);
+        SizeSnapshot? snapshot = Interlocked.Exchange(ref _sizeSnapshot, null);
         string path = EnsureAndGetGamePath();
-        GameInstallPlan plan = _manager.RequireInstallPlan();
         state?.Invoke(InstallProgressState.Preparing);
+        GameInstallPlan plan = _manager.LoadsInstallPlanOnDemand && snapshot is not null && snapshot.Matches(path, kind)
+            ? snapshot.Plan
+            : await _manager.GetInstallPlanAsync(token).ConfigureAwait(false);
         state?.Invoke(InstallProgressState.Download);
         try
         {
@@ -112,5 +121,9 @@ internal sealed partial class OfficialLauncherInstaller : GameInstallerBase
         throw new OperationCanceledException("Continue in the official Azur Promilia launcher.");
     }
 
-    private sealed record SizeSnapshot(string Path, GameInstallPlan Plan, long Downloaded);
+    private sealed record SizeSnapshot(string Path, GameInstallerKind Kind, GameInstallPlan Plan, long Downloaded)
+    {
+        internal bool Matches(string path, GameInstallerKind kind) =>
+            Kind == kind && string.Equals(Path, path, StringComparison.OrdinalIgnoreCase);
+    }
 }

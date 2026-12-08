@@ -27,7 +27,8 @@ internal sealed record AzurPromiliaRegion(
     string? NativeGameExecutable = null,
     string? ManjuuGameDirectoryName = null,
     Func<HttpClient, CancellationToken, Func<string?>, Task<GameInstallPlan>>? LoadGameInstallPlan = null,
-    string? BackgroundVideoUrl = null)
+    string? BackgroundVideoUrl = null,
+    Func<HttpClient, CancellationToken, Func<string?>, Task<Version?>>? LoadGameVersion = null)
 {
     internal static AzurPromiliaRegion China { get; } = new(
         "AzurPromiliaCN", "China", "国服", "中国版", "zh-CN", "Manjuu",
@@ -40,7 +41,8 @@ internal sealed record AzurPromiliaRegion(
         TraditionalChineseName: "陸服", KoreanName: "중국",
         NativeGameExecutable: "AzurPromilia.exe", ManjuuGameDirectoryName: "AzurPromilia_Game",
         LoadGameInstallPlan: ChinaGameReleaseSource.LoadAsync,
-        BackgroundVideoUrl: "https://l1-all-plat-server.manjuu.com/azurpromilia/video/93cdd43e096046138053253dc56d3562/1795598820421_ECAYRBMANXOB启动器动态图片适配与延展.mp4");
+        BackgroundVideoUrl: "https://l1-all-plat-server.manjuu.com/azurpromilia/video/93cdd43e096046138053253dc56d3562/1795598820421_ECAYRBMANXOB启动器动态图片适配与延展.mp4",
+        LoadGameVersion: ChinaGameReleaseSource.LoadVersionAsync);
 
     internal static AzurPromiliaRegion Japan { get; } = new(
         "AzurPromiliaJP", "Japan", "日服", "日本版", "ja-JP", "Yostar",

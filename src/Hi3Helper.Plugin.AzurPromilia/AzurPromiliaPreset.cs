@@ -24,7 +24,7 @@ internal sealed partial class AzurPromiliaPreset : PluginPresetConfigBase
             isChina ? manager.FindLocalOfficialLauncherDirectory : null);
         LauncherApiMedia = _media;
         LauncherApiNews = new OfficialLauncherNews(region.ProfileName, isChina
-            ? (http, token) => ChinaLauncherContentSource.LoadAsync(http, token, manager.FindLocalOfficialLauncherDirectory)
+            ? (http, token) => ChinaLauncherContentSource.LoadAsync(http, token, manager.FindLocalOfficialLauncher)
             : region.LoadContent);
     }
 

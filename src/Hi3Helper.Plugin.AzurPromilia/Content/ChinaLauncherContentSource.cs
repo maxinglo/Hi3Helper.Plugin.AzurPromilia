@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Hi3Helper.Plugin.AzurPromilia.GameData;
 using Hi3Helper.Plugin.Core.Management;
 
 namespace Hi3Helper.Plugin.AzurPromilia.Content;
@@ -5,6 +7,7 @@ namespace Hi3Helper.Plugin.AzurPromilia.Content;
 internal static class ChinaLauncherContentSource
 {
     private const string AssetBase = "https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/home/assets/";
+    private const string LauncherContentPath = "/pc-launcher/client/launcher/contentconfig";
     private static readonly LauncherSocialItem[] Social =
     [
         new("微博", "https://weibo.com/u/7832445927", AssetBase + "weibo-BLhdyCSZ.png", AssetBase + "weibo-hover-NHMcYBuf.png"),
@@ -21,20 +24,77 @@ internal static class ChinaLauncherContentSource
     internal static Task<LauncherContentSnapshot> LoadAsync(HttpClient http, CancellationToken token) =>
         Source.LoadAsync(http, token);
 
-    // Keep Events and Notices from the official website when adding the launcher's cached artwork and Info entries.
     internal static async Task<LauncherContentSnapshot> LoadAsync(HttpClient http, CancellationToken token,
-        Func<string?> findVerifiedLauncherDirectory)
+        Func<(string? Root, string? VersionDirectory)> findVerifiedLauncher)
     {
-        Task<LauncherContentSnapshot> website = LoadAsync(http, token);
-        LauncherContentSnapshot? cached = await Task.Run(
-            () => ChinaLauncherContentCache.Read(findVerifiedLauncherDirectory, token), token).ConfigureAwait(false);
-        return Combine(await website.ConfigureAwait(false), cached);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
+        Task<LauncherContentSnapshot> website = LoadAsync(http, timeout.Token);
+        Task<LauncherContentSnapshot?> launcher = LoadLauncherAsync(http, timeout.Token, findVerifiedLauncher);
+        try
+        {
+            await Task.WhenAll((Task)website, launcher).WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && timeout.IsCancellationRequested) { }
+
+        token.ThrowIfCancellationRequested();
+        LauncherContentSnapshot websiteContent = website.IsCompletedSuccessfully ? website.Result
+            : new([], [], Social, NewsLoaded: false, CarouselLoaded: false);
+        return Combine(websiteContent, launcher.IsCompletedSuccessfully ? launcher.Result : null);
     }
 
-    internal static LauncherContentSnapshot Combine(LauncherContentSnapshot website, LauncherContentSnapshot? cached) =>
-        cached is null ? website : new LauncherContentSnapshot(
-            website.News.Where(item => item.Type is LauncherNewsEntryType.Event or LauncherNewsEntryType.Notice)
-                .Concat(cached.News.Where(item => item.Type == LauncherNewsEntryType.Info))
-                .DistinctBy(item => item.Url).ToArray(),
-            cached.Carousel, cached.Social, NewsLoaded: website.NewsLoaded, CarouselLoaded: cached.CarouselLoaded);
+    private static async Task<LauncherContentSnapshot?> LoadLauncherAsync(HttpClient http, CancellationToken token,
+        Func<(string? Root, string? VersionDirectory)> findVerifiedLauncher)
+    {
+        var (root, configuration) = await Task.Run(() =>
+        {
+            var (directory, versionDirectory) = findVerifiedLauncher();
+            var config = ChinaGameReleaseSource.ReadLocalConfiguration(() => versionDirectory,
+                ChinaGameReleaseSource.ReadLauncherConfiguration, ChinaGameReleaseSource.IsChinaConfiguration)
+                ?? ChinaLauncherBootstrap.ReadCachedConfiguration(token);
+            return (directory, config);
+        }, token).ConfigureAwait(false);
+
+        if (configuration is not null &&
+            await LoadLauncherFeedAsync(http, configuration, token).ConfigureAwait(false) is { CarouselLoaded: true } current)
+            return current;
+
+        return ChinaLauncherContentCache.Read(() => root, token);
+    }
+
+    internal static async Task<LauncherContentSnapshot?> LoadLauncherFeedAsync(HttpClient http,
+        ChinaGameReleaseSource.LauncherConfiguration configuration, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        foreach (Uri origin in ChinaGameReleaseSource.ApiOrigins)
+        {
+            try
+            {
+                using JsonDocument json = await ChinaGameReleaseSource.GetAsync(http, origin, LauncherContentPath,
+                    configuration, "zh", includeUid: false, timeout.Token).ConfigureAwait(false);
+                if (ChinaLauncherContentParser.Parse(json.RootElement) is { CarouselLoaded: true } snapshot)
+                    return snapshot;
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException) { }
+        }
+        token.ThrowIfCancellationRequested();
+        return null;
+    }
+
+    // Keep the website's Events and Notices alongside the desktop launcher's carousel and Info.
+    internal static LauncherContentSnapshot Combine(LauncherContentSnapshot website, LauncherContentSnapshot? launcher) =>
+        launcher is null ? website : new LauncherContentSnapshot(
+            launcher.NewsLoaded
+                ? website.News.Where(item => item.Type is LauncherNewsEntryType.Event or LauncherNewsEntryType.Notice)
+                    .Concat(launcher.News.Where(item => item.Type == LauncherNewsEntryType.Info))
+                    .DistinctBy(item => item.Url).ToArray()
+                : website.News,
+            launcher.CarouselLoaded ? launcher.Carousel : website.Carousel,
+            launcher.Social.Length != 0 ? launcher.Social : website.Social,
+            NewsLoaded: website.NewsLoaded, CarouselLoaded: launcher.CarouselLoaded || website.CarouselLoaded);
 }

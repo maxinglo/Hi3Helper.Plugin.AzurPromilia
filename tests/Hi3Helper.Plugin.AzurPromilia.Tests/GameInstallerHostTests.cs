@@ -15,9 +15,18 @@ internal static class GameInstallerHostTests
         byte[] initialFile = Encoding.UTF8.GetBytes("version one fixture");
         byte[] updatedFile = Encoding.UTF8.GetBytes("version two fixture");
         GameInstallPlan current = CreatePlan("1.0.0.30", initialFile);
+        int plansRequested = 0;
+        bool failVersionCheck = false;
         var region = AzurPromiliaRegion.China with
         {
-            LoadGameInstallPlan = (_, _, _) => Task.FromResult(current)
+            LoadGameVersion = (_, _, _) => failVersionCheck
+                ? Task.FromException<Version?>(new HttpRequestException("Version fixture is unavailable."))
+                : Task.FromResult<Version?>(current.Version),
+            LoadGameInstallPlan = (_, _, _) =>
+            {
+                Interlocked.Increment(ref plansRequested);
+                return Task.FromResult(current);
+            }
         };
 
         var manager = new OfficialLauncherManager(region);
@@ -32,7 +41,8 @@ internal static class GameInstallerHostTests
             Require(await initialized.AsTask<int>().WaitAsync(TimeSpan.FromSeconds(15)) == 0, "Game manager initialization failed.");
             manager.SetGamePath(folder.FullName);
             manager.GetApiGameVersion(out GameVersion offered);
-            Require(offered == new GameVersion("1.0.0.30"), "Collapse must receive the version of the verified release.");
+            Require(offered == new GameVersion("1.0.0.30") && plansRequested == 0,
+                "Collapse must receive version metadata during initialization without loading a file index.");
             manager.IsGameInstalled(out bool alreadyInstalled);
             Require(!alreadyInstalled, "An empty directory must not appear installed.");
 
@@ -52,8 +62,11 @@ internal static class GameInstallerHostTests
                 states.Add, in request, out nint installation);
             await installation.AsTask().WaitAsync(TimeSpan.FromSeconds(15));
             manager.IsGameInstalled(out alreadyInstalled);
-            Require(alreadyInstalled && transferred == initialFile.Length && states[^1] == InstallProgressState.Completed,
-                "The normal Core install path must complete only after verified files and version state are committed.");
+            Require(alreadyInstalled && transferred == initialFile.Length && states[^1] == InstallProgressState.Completed &&
+                    plansRequested == 1,
+                "Sizing and installation must reuse a single verified file index.");
+
+            await ChinaGameReleaseSourceTests.CheckColdImportedUpdateAsync(folder.FullName);
 
             manager.SetCurrentGameVersion(new GameVersion("9.0.0.0"));
             manager.GetCurrentGameVersion(out GameVersion installedVersion);
@@ -64,17 +77,26 @@ internal static class GameInstallerHostTests
             manager.InitAsync(in request, out initialized);
             await initialized.AsTask<int>().WaitAsync(TimeSpan.FromSeconds(15));
             manager.IsGameHasUpdate(out bool hasUpdate);
-            Require(hasUpdate, "A newer verified version should surface the Update action.");
+            Require(hasUpdate && plansRequested == 1, "Version metadata alone should surface the Update action.");
 
             request = Guid.CreateVersion7();
             installer.StartUpdateAsync(null, states.Add, in request, out nint update);
             await update.AsTask().WaitAsync(TimeSpan.FromSeconds(15));
             manager.GetCurrentGameVersion(out installedVersion);
             manager.IsGameHasUpdate(out hasUpdate);
-            Require(installedVersion == new GameVersion("1.0.0.31") && !hasUpdate &&
+            Require(installedVersion == new GameVersion("1.0.0.31") && !hasUpdate && plansRequested == 2 &&
                 File.ReadAllBytes(Path.Combine(folder.FullName, Executable)).SequenceEqual(updatedFile),
-                "The normal Core update action must commit the new content and version.");
+                "An update started without sizing must load and commit a fresh verified file index.");
 
+            failVersionCheck = true;
+            request = Guid.CreateVersion7();
+            manager.InitAsync(in request, out initialized);
+            Require(await initialized.AsTask<int>().WaitAsync(TimeSpan.FromSeconds(15)) == 0,
+                "A failed version query must allow the game page to initialize.");
+            manager.IsGameInstalled(out alreadyInstalled);
+            Require(alreadyInstalled && plansRequested == 2, "A failed version check must retain local installation state.");
+
+            failVersionCheck = false;
             current = CreatePlan("1.0.0.30", initialFile);
             request = Guid.CreateVersion7();
             manager.InitAsync(in request, out initialized);

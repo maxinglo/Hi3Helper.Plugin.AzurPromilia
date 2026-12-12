@@ -22,7 +22,8 @@
   <ItemGroup>
     <ProjectReference Include="../../Hi3Helper.Plugin.Core/Hi3Helper.Plugin.Core.csproj" />
     <InternalsVisibleTo Include="Hi3Helper.Plugin.AzurPromilia.Tests" />
-    <EmbeddedResource Include="Assets/*.png" LogicalName="AzurPromilia.Social.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets/*.png" Exclude="Assets/plugin-icon.png" LogicalName="AzurPromilia.Social.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets/plugin-icon.png" LogicalName="AzurPromilia.PluginIcon" />
   </ItemGroup>
   <Target Name="GeneratePluginVersion" BeforeTargets="CoreCompile" DependsOnTargets="GetAssemblyVersion">
     <WriteLinesToFile File="$(IntermediateOutputPath)PluginVersion.g.cs"

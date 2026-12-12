@@ -1,17 +1,17 @@
 namespace Hi3Helper.Plugin.AzurPromilia.GameData;
 
-internal sealed class GameReleaseRequest(Func<CancellationToken, Task<GameInstallPlan>> load) : IDisposable
+internal sealed class GameReleaseRequest<T>(Func<CancellationToken, Task<T>> load) : IDisposable
 {
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _lifetime = new();
-    private Task<GameInstallPlan>? _pending;
+    private Task<T>? _pending;
     private bool _disposed;
 
     // Collapse retries initialization with short time limits; keep one publisher transfer across those waits.
-    internal async Task<GameInstallPlan> GetAsync(CancellationToken token)
+    internal async Task<T> GetAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        Task<GameInstallPlan> pending;
+        Task<T> pending;
         using (_gate.EnterScope())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -20,14 +20,14 @@ internal sealed class GameReleaseRequest(Func<CancellationToken, Task<GameInstal
 
         try
         {
-            GameInstallPlan plan = await pending.WaitAsync(token).ConfigureAwait(false);
+            T result = await pending.WaitAsync(token).ConfigureAwait(false);
             using (_gate.EnterScope())
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (ReferenceEquals(_pending, pending))
                     _pending = null;
             }
-            return plan;
+            return result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

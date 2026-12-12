@@ -10,6 +10,7 @@ namespace Hi3Helper.Plugin.AzurPromilia;
 public sealed partial class AzurPromiliaPlugin : PluginBase
 {
     private static DateTime _creationDate = new(2026, 11, 25, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly Lazy<string> PluginIcon = new(LoadPluginIcon);
 
     private readonly IPluginPresetConfig[] _presets = AzurPromiliaRegion.All
         .Select(static region => (IPluginPresetConfig)new AzurPromiliaPreset(region))
@@ -45,7 +46,16 @@ public sealed partial class AzurPromiliaPlugin : PluginBase
 
     public override void GetPluginAuthor(out string result) => result = "Maxing";
 
-    public override void GetPluginAppIconUrl(out string result) => result = AzurPromiliaRegion.China.LogoUrl;
+    public override void GetPluginAppIconUrl(out string result) => result = PluginIcon.Value;
+
+    private static string LoadPluginIcon()
+    {
+        using Stream icon = typeof(AzurPromiliaPlugin).Assembly.GetManifestResourceStream("AzurPromilia.PluginIcon")
+            ?? throw new InvalidOperationException("The embedded plugin icon is missing.");
+        byte[] bytes = new byte[checked((int)icon.Length)];
+        icon.ReadExactly(bytes);
+        return Convert.ToBase64String(bytes);
+    }
 
     public override void GetNotificationPosterUrl(out string result) => result = AzurPromiliaRegion.China.BackgroundUrl;
 

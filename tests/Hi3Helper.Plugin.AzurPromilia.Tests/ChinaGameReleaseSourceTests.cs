@@ -22,6 +22,14 @@ internal static class ChinaGameReleaseSourceTests
         var app = new ChinaGameReleaseSource.LauncherConfiguration(LauncherId, "354", "C000", "1.0.2.2", TestSecret,
             aes.Key, aes.IV);
 
+        using var versionRequests = new ReleaseFixture(index, failPrimaryVersion: true);
+        using var versionHttp = new HttpClient(versionRequests);
+        Version gameVersion = await ChinaGameReleaseSource.LoadVersionAsync(versionHttp, app, CancellationToken.None);
+        Require(gameVersion == new Version(1, 0, 0, 31) &&
+                versionRequests.Paths.SequenceEqual(Enumerable.Repeat("/pc-launcher/client/gameversion/config", 2)) &&
+                versionRequests.Origins.SequenceEqual([Primary, Mirror]),
+            "The home-page version check must fail over without requesting packages or downloading the file index.");
+
         using var requests = new ReleaseFixture(index);
         using var http = new HttpClient(requests);
         GameInstallPlan plan = await ChinaGameReleaseSource.LoadAsync(http, app, CancellationToken.None);
@@ -41,14 +49,16 @@ internal static class ChinaGameReleaseSourceTests
         Require(requests.Origins.Count == 5, "A canceled release query must not issue bootstrap requests.");
     }
 
-    private sealed class ReleaseFixture(byte[] index) : HttpMessageHandler
+    private sealed class ReleaseFixture(byte[] index, bool failPrimaryVersion = false) : HttpMessageHandler
     {
         internal List<string> Origins { get; } = [];
+        internal List<string> Paths { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Uri uri = request.RequestUri!;
             Origins.Add(uri.IdnHost);
+            Paths.Add(uri.AbsolutePath);
             if (uri.IdnHost == Cdn)
             {
                 Require(uri.AbsolutePath == "/releases/index.txt" && !request.Headers.Contains("sign"),
@@ -68,6 +78,9 @@ internal static class ChinaGameReleaseSourceTests
             Require(request.Headers.GetValues("sign").Single() == signature &&
                 request.Headers.GetValues("grp-channel-code").Single() == "C000",
                 "The source must use the correct publisher application signature and channel.");
+
+            if (failPrimaryVersion && uri.IdnHost == Primary && !isPackage)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
 
             string version = uri.IdnHost == Primary && isPackage ? "1.0.0.30" : "1.0.0.31";
             string digest = Convert.ToHexStringLower(MD5.HashData(index));

@@ -27,7 +27,8 @@ internal static class ChinaInstallationAcceptance
             if (await initialized.AsTask<int>().WaitAsync(TimeSpan.FromMinutes(3)) != 0)
                 throw new InvalidDataException("The China game manager could not initialize.");
 
-            GameInstallPlan plan = manager.RequireInstallPlan();
+            using var planTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            GameInstallPlan plan = await manager.GetInstallPlanAsync(planTimeout.Token);
             manager.GetGamePath(out string? activePath);
             if (activePath is null || !string.Equals(root, activePath, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Pass the actual game directory to the China acceptance command.");

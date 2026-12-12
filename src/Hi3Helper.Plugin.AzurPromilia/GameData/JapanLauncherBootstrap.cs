@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
@@ -32,7 +33,7 @@ internal static class JapanLauncherBootstrap
             {
                 try
                 {
-                    await VerifyInstallerAsync(current, release, token).ConfigureAwait(false);
+                    await VerifyInstallerAsync(current, release.Size, release.Sha512, token).ConfigureAwait(false);
                     return await ReadInstallerConfigurationAsync(current, token).ConfigureAwait(false);
                 }
                 catch (InvalidDataException)
@@ -59,7 +60,7 @@ internal static class JapanLauncherBootstrap
                                  FileOptions.Asynchronous | FileOptions.SequentialScan))
                     await CopyBoundedAsync(input, output, release.Size, token).ConfigureAwait(false);
 
-                await VerifyInstallerAsync(temporary, release, token).ConfigureAwait(false);
+                await VerifyInstallerAsync(temporary, release.Size, release.Sha512, token).ConfigureAwait(false);
                 var configuration = await ReadInstallerConfigurationAsync(temporary, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 File.Move(temporary, current, overwrite: true);
@@ -79,6 +80,33 @@ internal static class JapanLauncherBootstrap
 
     internal static string GetCacheName(InstallerRelease release) =>
         $"{CachePrefix}{Convert.ToHexStringLower(release.Sha512)}.exe";
+
+    internal static async Task<JapanGameReleaseSource.LauncherConfiguration?> ReadCachedConfigurationAsync(CancellationToken token)
+    {
+        string? cache = ChinaLauncherBootstrap.GetDefaultCacheDirectory();
+        if (cache is null || !Directory.Exists(cache))
+            return null;
+
+        try
+        {
+            foreach (string installer in Directory.EnumerateFiles(cache, CachePrefix + "*.exe")
+                         .Where(IsCacheEntry).OrderByDescending(File.GetLastWriteTimeUtc))
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    string name = Path.GetFileNameWithoutExtension(installer);
+                    byte[] sha512 = Convert.FromHexString(name.AsSpan(CachePrefix.Length));
+                    await VerifyInstallerAsync(installer, null, sha512, token).ConfigureAwait(false);
+                    return await ReadInstallerConfigurationAsync(installer, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    InvalidDataException or System.Text.Json.JsonException or Win32Exception) { }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
 
     internal static async Task<InstallerRelease> FindInstallerAsync(HttpClient http, CancellationToken token)
     {
@@ -113,11 +141,11 @@ internal static class JapanLauncherBootstrap
         return matching[0][prefix.Length..];
     }
 
-    private static async Task VerifyInstallerAsync(string path, InstallerRelease release, CancellationToken token)
+    private static async Task VerifyInstallerAsync(string path, long? expectedSize, byte[] sha512, CancellationToken token)
     {
         await using FileStream installer = File.OpenRead(path);
-        if (installer.Length != release.Size ||
-            !CryptographicOperations.FixedTimeEquals(await SHA512.HashDataAsync(installer, token).ConfigureAwait(false), release.Sha512))
+        if (installer.Length is <= 0 or > MaxInstallerBytes || expectedSize is long size && installer.Length != size ||
+            !CryptographicOperations.FixedTimeEquals(await SHA512.HashDataAsync(installer, token).ConfigureAwait(false), sha512))
             throw new InvalidDataException("Yostar's Japanese launcher installer failed its published size or checksum check.");
     }
 

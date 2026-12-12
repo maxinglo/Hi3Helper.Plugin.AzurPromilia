@@ -8,7 +8,7 @@ internal static class GameReleaseRequestTests
         var result = new TaskCompletionSource<GameInstallPlan>(TaskCreationOptions.RunContinuationsAsynchronously);
         int attempts = 0;
         CancellationToken transferToken = default;
-        using var request = new GameReleaseRequest(token =>
+        using var request = new GameReleaseRequest<GameInstallPlan>(token =>
         {
             attempts++;
             transferToken = token;
@@ -29,7 +29,7 @@ internal static class GameReleaseRequestTests
         await request.GetAsync(CancellationToken.None);
         Require(attempts == 2, "A completed initialization must allow a subsequent publisher refresh.");
 
-        var lifetime = new GameReleaseRequest(async token =>
+        var lifetime = new GameReleaseRequest<GameInstallPlan>(async token =>
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
             return plan;

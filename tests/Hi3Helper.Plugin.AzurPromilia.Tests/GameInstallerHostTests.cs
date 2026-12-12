@@ -66,6 +66,8 @@ internal static class GameInstallerHostTests
                     plansRequested == 1,
                 "Sizing and installation must reuse a single verified file index.");
 
+            await ChinaGameReleaseSourceTests.CheckColdImportedUpdateAsync(folder.FullName);
+
             manager.SetCurrentGameVersion(new GameVersion("9.0.0.0"));
             manager.GetCurrentGameVersion(out GameVersion installedVersion);
             Require(installedVersion == new GameVersion("1.0.0.30"), "Host calls cannot set a version that is absent on disk.");

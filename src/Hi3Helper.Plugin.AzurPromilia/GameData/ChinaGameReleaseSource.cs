@@ -36,15 +36,19 @@ internal static class ChinaGameReleaseSource
         return await LoadAsync(http, configuration, token).ConfigureAwait(false);
     }
 
+    internal static Task<Version?> LoadVersionAsync(HttpClient http, CancellationToken token,
+        Func<string?> findVerifiedLauncherDirectory) =>
+        LoadVersionAsync(http, token, findVerifiedLauncherDirectory, ChinaLauncherBootstrap.ReadCachedConfiguration,
+            (client, inner) => ChinaLauncherBootstrap.LoadAsync(client, inner));
+
     internal static async Task<Version?> LoadVersionAsync(HttpClient http, CancellationToken token,
-        Func<string?> findVerifiedLauncherDirectory)
+        Func<string?> findVerifiedLauncherDirectory, Func<CancellationToken, LauncherConfiguration?> readCache,
+        Func<HttpClient, CancellationToken, Task<LauncherConfiguration>> bootstrap)
     {
         token.ThrowIfCancellationRequested();
-        LauncherConfiguration? configuration = ReadLocalConfiguration(findVerifiedLauncherDirectory,
-            ReadLauncherConfiguration, IsChinaConfiguration) ?? ChinaLauncherBootstrap.ReadCachedConfiguration(token);
-        if (configuration is null)
-            return null;
-
+        LauncherConfiguration configuration = ReadLocalConfiguration(findVerifiedLauncherDirectory,
+            ReadLauncherConfiguration, IsChinaConfiguration) ?? readCache(token)
+            ?? await bootstrap(http, token).ConfigureAwait(false);
         return await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
     }
 

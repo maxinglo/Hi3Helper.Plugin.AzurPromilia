@@ -32,12 +32,7 @@ internal static class TaiwanGameReleaseSource
         token.ThrowIfCancellationRequested();
         ChinaGameReleaseSource.LauncherConfiguration? configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
             findVerifiedLauncherDirectory, ChinaGameReleaseSource.ReadLauncherConfiguration, IsTaiwanConfiguration);
-        if (configuration is null)
-        {
-            Uri download = await FindInstallerAsync(http, token).ConfigureAwait(false);
-            configuration = await ChinaLauncherBootstrap.LoadAsync(http, download, CachePrefix, Publisher,
-                IsTaiwanConfiguration, token).ConfigureAwait(false);
-        }
+        configuration ??= await BootstrapConfigurationAsync(http, token).ConfigureAwait(false);
         return await LoadAsync(http, configuration, token).ConfigureAwait(false);
     }
 
@@ -48,7 +43,16 @@ internal static class TaiwanGameReleaseSource
         ChinaGameReleaseSource.LauncherConfiguration? configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
             findVerifiedLauncherDirectory, ChinaGameReleaseSource.ReadLauncherConfiguration, IsTaiwanConfiguration)
             ?? ChinaLauncherBootstrap.ReadCachedConfiguration(CachePrefix, Publisher, IsTaiwanConfiguration, token);
-        return configuration is null ? null : await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
+        configuration ??= await BootstrapConfigurationAsync(http, token).ConfigureAwait(false);
+        return await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
+    }
+
+    private static async Task<ChinaGameReleaseSource.LauncherConfiguration> BootstrapConfigurationAsync(HttpClient http,
+        CancellationToken token)
+    {
+        Uri download = await FindInstallerAsync(http, token).ConfigureAwait(false);
+        return await ChinaLauncherBootstrap.LoadAsync(http, download, CachePrefix, Publisher,
+            IsTaiwanConfiguration, token).ConfigureAwait(false);
     }
 
     internal static Task<Version> LoadVersionAsync(HttpClient http,

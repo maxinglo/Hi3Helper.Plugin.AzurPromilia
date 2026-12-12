@@ -61,10 +61,18 @@ internal static class JapanGameReleaseSource
         Func<string?> findVerifiedLauncherDirectory)
     {
         token.ThrowIfCancellationRequested();
-        LauncherConfiguration? configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
-            findVerifiedLauncherDirectory, ReadLauncherConfiguration)
-            ?? await JapanLauncherBootstrap.ReadCachedConfigurationAsync(token).ConfigureAwait(false);
-        return configuration is null ? null : await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
+        try
+        {
+            LauncherConfiguration configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
+                findVerifiedLauncherDirectory, ReadLauncherConfiguration)
+                ?? await JapanLauncherBootstrap.ReadCachedConfigurationAsync(token).ConfigureAwait(false)
+                ?? await JapanLauncherBootstrap.LoadAsync(http, token).ConfigureAwait(false);
+            return await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is JsonException or System.ComponentModel.Win32Exception)
+        {
+            throw new InvalidDataException("Yostar returned unreadable Japanese launcher configuration.", error);
+        }
     }
 
     internal static async Task<Version> LoadVersionAsync(HttpClient http, LauncherConfiguration configuration,

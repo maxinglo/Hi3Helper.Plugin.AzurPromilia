@@ -76,7 +76,8 @@ internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region)
         {
             await RefreshVersionAsync(loadVersion, token).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException ||
+        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException
+                                      or InvalidDataException or JsonException ||
                                       error is OperationCanceledException && !token.IsCancellationRequested)
         {
             SharedStatic.InstanceLogger.LogWarning(error, "Could not refresh the game release for {Profile}.", region.ProfileName);
@@ -91,15 +92,19 @@ internal sealed partial class OfficialLauncherManager(AzurPromiliaRegion region)
         CancellationToken token)
     {
         long started = Stopwatch.GetTimestamp();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
             GameReleaseRequest<Version?> request;
             using (ThisInstanceLock.EnterScope())
-                request = _versionRequest ??= new GameReleaseRequest<Version?>(inner => Task.Run(() =>
-                    load(ApiResponseHttpClient, inner, () => FindLocalOfficialLauncher().VersionDirectory), inner));
-            Version? version = await request.GetAsync(timeout.Token).ConfigureAwait(false);
+                request = _versionRequest ??= new GameReleaseRequest<Version?>(inner => Task.Run(async () =>
+                {
+                    // A cold cache may need a signed launcher bootstrap. Reuse it across host retries.
+                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(inner);
+                    budget.CancelAfter(TimeSpan.FromSeconds(30));
+                    return await load(ApiResponseHttpClient, budget.Token, () => FindLocalOfficialLauncher().VersionDirectory)
+                        .ConfigureAwait(false);
+                }, inner));
+            Version? version = await request.GetAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (version is not null)
                 ApiGameVersion = new GameVersion(version.ToString());

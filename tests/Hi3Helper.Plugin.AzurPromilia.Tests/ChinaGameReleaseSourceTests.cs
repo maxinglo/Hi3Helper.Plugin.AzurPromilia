@@ -1,7 +1,10 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using Hi3Helper.Plugin.AzurPromilia;
 using Hi3Helper.Plugin.AzurPromilia.GameData;
+using Hi3Helper.Plugin.Core.Management;
+using Hi3Helper.Plugin.Core.Utility;
 
 internal static class ChinaGameReleaseSourceTests
 {
@@ -47,6 +50,44 @@ internal static class ChinaGameReleaseSourceTests
         }
         catch (OperationCanceledException) { }
         Require(requests.Origins.Count == 5, "A canceled release query must not issue bootstrap requests.");
+    }
+
+    internal static async Task CheckColdImportedUpdateAsync(string importedPath)
+    {
+        using Aes aes = Aes.Create();
+        aes.KeySize = 192;
+        aes.GenerateKey();
+        aes.GenerateIV();
+        var configuration = new ChinaGameReleaseSource.LauncherConfiguration(LauncherId, "354", "C000", "1.0.2.2",
+            TestSecret, aes.Key, aes.IV);
+        using var requests = new ReleaseFixture([]);
+        using var http = new HttpClient(requests);
+        int bootstrapCalls = 0;
+        var region = AzurPromiliaRegion.China with
+        {
+            LoadGameVersion = (_, token, _) => ChinaGameReleaseSource.LoadVersionAsync(http, token,
+                () => null, _ => null, (_, cancellation) =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    bootstrapCalls++;
+                    return Task.FromResult(configuration);
+                }),
+            LoadGameInstallPlan = (_, _, _) =>
+                throw new InvalidOperationException("Checking for an update must not load the full game file index.")
+        };
+
+        using var manager = new OfficialLauncherManager(region);
+        manager.SetGamePath(importedPath);
+        manager.GetCurrentGameVersion(out GameVersion installedVersion);
+        Require(installedVersion == new GameVersion("1.0.0.30"), "The imported client must retain its installed version.");
+        Guid operation = Guid.CreateVersion7();
+        manager.InitAsync(in operation, out nint initialization);
+        Require(await initialization.AsTask<int>().WaitAsync(TimeSpan.FromSeconds(15)) == 0,
+            "The imported client must initialize with no local launcher or cached configuration.");
+        manager.IsGameHasUpdate(out bool hasUpdate);
+        Require(hasUpdate && bootstrapCalls == 1 &&
+                requests.Paths.SequenceEqual(["/pc-launcher/client/gameversion/config"]),
+            "An imported client with a cold cache must show Update after one bootstrap and a version-only query.");
     }
 
     private sealed class ReleaseFixture(byte[] index, bool failPrimaryVersion = false) : HttpMessageHandler

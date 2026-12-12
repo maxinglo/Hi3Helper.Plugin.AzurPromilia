@@ -76,18 +76,25 @@ internal static class ChinaGameReleaseSourceTests
                 throw new InvalidOperationException("Checking for an update must not load the full game file index.")
         };
 
-        using var manager = new OfficialLauncherManager(region);
-        manager.SetGamePath(importedPath);
-        manager.GetCurrentGameVersion(out GameVersion installedVersion);
-        Require(installedVersion == new GameVersion("1.0.0.30"), "The imported client must retain its installed version.");
-        Guid operation = Guid.CreateVersion7();
-        manager.InitAsync(in operation, out nint initialization);
-        Require(await initialization.AsTask<int>().WaitAsync(TimeSpan.FromSeconds(15)) == 0,
-            "The imported client must initialize with no local launcher or cached configuration.");
-        manager.IsGameHasUpdate(out bool hasUpdate);
-        Require(hasUpdate && bootstrapCalls == 1 &&
-                requests.Paths.SequenceEqual(["/pc-launcher/client/gameversion/config"]),
-            "An imported client with a cold cache must show Update after one bootstrap and a version-only query.");
+        var manager = new OfficialLauncherManager(region);
+        try
+        {
+            manager.SetGamePath(importedPath);
+            manager.GetCurrentGameVersion(out GameVersion installedVersion);
+            Require(installedVersion == new GameVersion("1.0.0.30"), "The imported client must retain its installed version.");
+            Guid operation = Guid.CreateVersion7();
+            manager.InitAsync(in operation, out nint initialization);
+            Require(await initialization.AsTask<int>().WaitAsync(TimeSpan.FromSeconds(15)) == 0,
+                "The imported client must initialize with no local launcher or cached configuration.");
+            manager.IsGameHasUpdate(out bool hasUpdate);
+            Require(hasUpdate && bootstrapCalls == 1 &&
+                    requests.Paths.SequenceEqual(["/pc-launcher/client/gameversion/config"]),
+                "An imported client with a cold cache must show Update after one bootstrap and a version-only query.");
+        }
+        finally
+        {
+            manager.Dispose();
+        }
     }
 
     private sealed class ReleaseFixture(byte[] index, bool failPrimaryVersion = false) : HttpMessageHandler

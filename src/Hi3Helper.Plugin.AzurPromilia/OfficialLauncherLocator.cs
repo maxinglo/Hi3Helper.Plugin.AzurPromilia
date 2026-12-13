@@ -39,7 +39,7 @@ internal sealed class OfficialLauncherLocator(AzurPromiliaRegion region)
         };
     }
 
-    private string? FindLauncher(string? configuredDirectory, bool requireLocalFile = false)
+    internal string? FindLauncher(string? configuredDirectory, bool requireLocalFile = false)
     {
         if (region.Launcher is not { } launcher)
             return null;

@@ -16,23 +16,29 @@ internal static class ChinaLauncherContentParser
     internal static LauncherContentSnapshot? Parse(byte[] body)
     {
         using JsonDocument document = JsonDocument.Parse(body, DocumentOptions);
-        JsonElement root = document.RootElement;
+        return Parse(document.RootElement);
+    }
+
+    internal static LauncherContentSnapshot? Parse(JsonElement root)
+    {
         if (!TryGet(root, "code", JsonValueKind.Number, out JsonElement code) || !code.TryGetInt32(out int result) || result != 0 ||
-            !TryGet(root, "data", JsonValueKind.Object, out JsonElement data) ||
-            !TryGet(data, "txtContentMap", JsonValueKind.Object, out JsonElement text) ||
-            !TryGet(data, "mediaContentMap", JsonValueKind.Object, out JsonElement media))
+            !TryGet(root, "data", JsonValueKind.Object, out JsonElement data))
             return null;
 
         var news = new List<LauncherNewsItem>();
-        foreach ((string key, LauncherNewsEntryType type) in NewsCategories)
-            if (!ReadItems(text, key, row => ParseNews(row, type), news))
-                return null;
+        bool newsLoaded = TryGet(data, "txtContentMap", JsonValueKind.Object, out JsonElement text);
+        if (newsLoaded)
+            foreach ((string key, LauncherNewsEntryType type) in NewsCategories)
+                newsLoaded &= ReadItems(text, key, row => ParseNews(row, type), news);
 
         var carousel = new List<LauncherCarouselItem>();
         var social = new List<LauncherSocialItem>();
-        return ReadItems(media, "2", ParseCarousel, carousel) && ReadItems(media, "11", ParseSocial, social)
-            ? new([.. news], [.. carousel], [.. social])
-            : null;
+        bool hasMedia = TryGet(data, "mediaContentMap", JsonValueKind.Object, out JsonElement media);
+        bool carouselLoaded = hasMedia && ReadItems(media, "2", ParseCarousel, carousel);
+        if (hasMedia)
+            ReadItems(media, "11", ParseSocial, social);
+
+        return new([.. news], [.. carousel], [.. social], NewsLoaded: newsLoaded, CarouselLoaded: carouselLoaded);
     }
 
     private static bool ReadItems<T>(JsonElement map, string key, Func<JsonElement, T?> parse, List<T> destination)
@@ -47,14 +53,14 @@ internal static class ChinaLauncherContentParser
         foreach (JsonElement row in rows.EnumerateArray())
         {
             if (parse(row) is not { } item)
-                return false;
+                continue;
             int sort = TryGet(row, "sort", JsonValueKind.Number, out JsonElement order) && order.TryGetInt32(out int value)
                 ? value : int.MaxValue;
             items.Add((sort, item));
         }
 
         destination.AddRange(items.OrderBy(item => item.Sort).Select(item => item.Item));
-        return true;
+        return items.Count != 0 || rows.GetArrayLength() == 0;
     }
 
     private static LauncherNewsItem? ParseNews(JsonElement row, LauncherNewsEntryType type)
@@ -68,10 +74,8 @@ internal static class ChinaLauncherContentParser
 
     private static LauncherCarouselItem? ParseCarousel(JsonElement row)
     {
-        string link = Text(row, "linkUrl");
-        string? destination = Destination(link);
-        return Image(Text(row, "image")) is { } image && (destination is not null || link.Length == 0)
-            ? new(image, destination ?? "", Text(row, "title"))
+        return Image(Text(row, "image")) is { } image
+            ? new(image, Destination(Text(row, "linkUrl")) ?? "", Text(row, "title"))
             : null;
     }
 
@@ -108,7 +112,7 @@ internal static class ChinaLauncherContentParser
         Uri? uri = PublicUri(value);
         return uri?.IdnHost is "azurpromilia.manjuu.com" or "pay.manjuu.com" or "weibo.com" or "www.weibo.com"
             or "space.bilibili.com" or "www.bilibili.com" or "v.douyin.com" or "www.douyin.com"
-            or "l.taptap.cn" or "www.taptap.cn" or "d.3839.com"
+            or "l.taptap.cn" or "www.taptap.cn" or "d.3839.com" or "detail.tmall.com"
             ? uri.AbsoluteUri
             : null;
     }

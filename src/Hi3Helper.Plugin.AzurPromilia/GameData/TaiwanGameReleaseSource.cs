@@ -14,8 +14,8 @@ internal static class TaiwanGameReleaseSource
     private const string GameFolder = "AzurPromilia_TC_game";
     private const string Executable = "AzurPromilia.exe";
     private const string Publisher = "JIMI PTE. LTD.";
+    private const string CachePrefix = "taiwan-launcher-";
     private const string PackagePath = "/pc-launcher/client/gameversion/packageconfig";
-    private const string VersionPath = "/pc-launcher/client/gameversion/config";
     private static readonly Uri[] ApiOrigins =
     [
         new("https://api-grp-rgn1.jimi-global.com"), new("https://l2-api-grp-rgn1.jimi-global.com")
@@ -32,13 +32,37 @@ internal static class TaiwanGameReleaseSource
         token.ThrowIfCancellationRequested();
         ChinaGameReleaseSource.LauncherConfiguration? configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
             findVerifiedLauncherDirectory, ChinaGameReleaseSource.ReadLauncherConfiguration, IsTaiwanConfiguration);
-        if (configuration is null)
-        {
-            Uri download = await FindInstallerAsync(http, token).ConfigureAwait(false);
-            configuration = await ChinaLauncherBootstrap.LoadAsync(http, download, "taiwan-launcher-", Publisher,
-                IsTaiwanConfiguration, token).ConfigureAwait(false);
-        }
+        configuration ??= await BootstrapConfigurationAsync(http, token).ConfigureAwait(false);
         return await LoadAsync(http, configuration, token).ConfigureAwait(false);
+    }
+
+    internal static async Task<Version?> LoadVersionAsync(HttpClient http, CancellationToken token,
+        Func<string?> findVerifiedLauncherDirectory)
+    {
+        token.ThrowIfCancellationRequested();
+        ChinaGameReleaseSource.LauncherConfiguration? configuration = ChinaGameReleaseSource.ReadLocalConfiguration(
+            findVerifiedLauncherDirectory, ChinaGameReleaseSource.ReadLauncherConfiguration, IsTaiwanConfiguration)
+            ?? ChinaLauncherBootstrap.ReadCachedConfiguration(CachePrefix, Publisher, IsTaiwanConfiguration, token);
+        configuration ??= await BootstrapConfigurationAsync(http, token).ConfigureAwait(false);
+        return await LoadVersionAsync(http, configuration, token).ConfigureAwait(false);
+    }
+
+    private static async Task<ChinaGameReleaseSource.LauncherConfiguration> BootstrapConfigurationAsync(HttpClient http,
+        CancellationToken token)
+    {
+        Uri download = await FindInstallerAsync(http, token).ConfigureAwait(false);
+        return await ChinaLauncherBootstrap.LoadAsync(http, download, CachePrefix, Publisher,
+            IsTaiwanConfiguration, token).ConfigureAwait(false);
+    }
+
+    internal static Task<Version> LoadVersionAsync(HttpClient http,
+        ChinaGameReleaseSource.LauncherConfiguration configuration, CancellationToken token)
+    {
+        if (!IsTaiwanConfiguration(configuration))
+            throw new InvalidDataException("The publisher launcher configuration is for a different channel.");
+
+        return ChinaGameReleaseSource.LoadManjuuVersionAsync(http, configuration, ApiOrigins, "zht", GameFolder,
+            Executable, token);
     }
 
     internal static async Task<GameInstallPlan> LoadAsync(HttpClient http,
@@ -53,15 +77,12 @@ internal static class TaiwanGameReleaseSource
             token.ThrowIfCancellationRequested();
             try
             {
-                using JsonDocument summary = await ChinaGameReleaseSource.GetAsync(http, origin, VersionPath, configuration,
-                    "zht", false, token).ConfigureAwait(false);
-                JsonElement release = ChinaGameReleaseSource.RequireReleased(summary.RootElement);
-                if (Text(release, "gameFolderName") != GameFolder || Text(release, "launchEntry") != Executable)
-                    throw new InvalidDataException("The publisher's release does not identify the Taiwan game.");
+                string version = await ChinaGameReleaseSource.GetReleaseVersionAsync(http, origin, configuration,
+                    "zht", GameFolder, Executable, token).ConfigureAwait(false);
 
                 using JsonDocument packages = await ChinaGameReleaseSource.GetAsync(http, origin, PackagePath, configuration,
                     "zht", true, token).ConfigureAwait(false);
-                if (Text(ChinaGameReleaseSource.RequireReleased(packages.RootElement), "versionCode") != Text(release, "versionCode"))
+                if (Text(ChinaGameReleaseSource.RequireReleased(packages.RootElement), "versionCode") != version)
                     throw new InvalidDataException("The publisher's game version changed during the release query.");
 
                 GameInstallPlan plan = await ManjuuReleaseIndex.LoadAsync(http, Profile, packages.RootElement, preload: false,

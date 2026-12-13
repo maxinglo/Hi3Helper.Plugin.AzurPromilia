@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Hi3Helper.Plugin.AzurPromilia.Content;
+using Hi3Helper.Plugin.AzurPromilia.GameData;
 using Hi3Helper.Plugin.Core.Management;
 
 internal static class ChinaContentTests
@@ -30,6 +31,25 @@ internal static class ChinaContentTests
         snapshot = await ChinaLauncherContentSource.LoadAsync(emptyHttp, CancellationToken.None);
         Require(snapshot.NewsLoaded && snapshot.News.Length == 0, "An empty official feed must clear old news.");
 
+        const string launcherJson = """
+            {"code":0,"data":{"txtContentMap":{"1":[{"title":"Official site","publishDate":"11/24","linkUrl":"https://azurpromilia.manjuu.com/home/"}]},
+            "mediaContentMap":{"2":[
+              {"sort":4,"image":"https://l1-all-plat-server.manjuu.com/azurpromilia/img/merch.png","linkUrl":"https://detail.tmall.com/item.htm?id=1"},
+              {"sort":2,"image":"https://l1-all-plat-server.manjuu.com/azurpromilia/img/campaign.png","linkUrl":"https://azurpromilia.manjuu.com/kibo-game"},
+              {"sort":1,"image":"https://example.invalid/other.png"},
+              {"sort":3,"image":"https://l1-all-plat-server.manjuu.com/azurpromilia/img/art.png","linkUrl":"http://example.invalid/"}
+            ],"11":{}}}}
+            """;
+        using var launcherHttp = new HttpClient(new FixtureHandler(launcherJson: launcherJson));
+        var launcherConfig = new ChinaGameReleaseSource.LauncherConfiguration("fixture", "354", "C000", "1.0.1.1",
+            "fixture", [], []);
+        LauncherContentSnapshot? launcher = await ChinaLauncherContentSource.LoadLauncherFeedAsync(
+            launcherHttp, launcherConfig, CancellationToken.None);
+        Require(launcher is { CarouselLoaded: true } &&
+                launcher.Carousel.Select(item => Path.GetFileName(item.ImageUrl)).SequenceEqual(["campaign.png", "art.png", "merch.png"]) &&
+                launcher.Carousel[1].Url == "" && launcher.Carousel[2].Url == "https://detail.tmall.com/item.htm?id=1",
+            "The official carousel must keep its order and retain valid banners independently of other rows or social links.");
+
         var website = new LauncherContentSnapshot(
             [new("Website event", "https://azurpromilia.manjuu.com/home/news/detail/1/", "11/26", LauncherNewsEntryType.Event),
              new("Website notice", "https://azurpromilia.manjuu.com/home/news/detail/2/", "11/26", LauncherNewsEntryType.Notice)],
@@ -51,12 +71,22 @@ internal static class ChinaContentTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private sealed class FixtureHandler(bool failNews = false, string? newsJson = null) : HttpMessageHandler
+    private sealed class FixtureHandler(bool failNews = false, string? newsJson = null, string? launcherJson = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string timestamp = request.Headers.GetValues("timestamp").Single();
             string query = request.RequestUri!.Query.TrimStart('?');
+            if (launcherJson is not null)
+            {
+                Require(request.RequestUri.AbsolutePath == "/pc-launcher/client/launcher/contentconfig" &&
+                        query == "launcherId=fixture" && request.Headers.GetValues("lang").Single() == "zh",
+                    "The mainland China content request must use the official guest endpoint.");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(launcherJson, Encoding.UTF8, "application/json")
+                });
+            }
             string expected = Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(timestamp + query)));
             Require(request.Headers.GetValues("sign").Single() == expected, "Website request signature must match the public format.");
             bool isNews = request.RequestUri.AbsolutePath.EndsWith("pagelatestlist", StringComparison.Ordinal);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices.Marshalling;
 using System.Text.Json;
 using Hi3Helper.Plugin.AzurPromilia.Content;
@@ -15,6 +16,7 @@ internal sealed partial class OfficialLauncherMedia(string backgroundUrl, string
     private readonly LauncherBackground _fallback = new(backgroundUrl, backgroundVideoUrl);
     private LauncherBackground? _background;
     private LauncherBackground? _preparedBackground;
+    private (string Url, Task<string> Download)? _videoDownload;
 
     internal string PosterUrl => Background.StillUrl;
 
@@ -39,22 +41,59 @@ internal sealed partial class OfficialLauncherMedia(string backgroundUrl, string
         if (findVerifiedLauncherDirectory is null)
             return 0;
 
-        LauncherBackground background = ReadBackground();
-        string directory = cacheDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CollapseLauncher", "Plugins", "AzurPromilia", "Media");
+        long started = Stopwatch.GetTimestamp();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
-        request.CancelAfter(TimeSpan.FromSeconds(30));
-        Task<string> still = PrepareAssetAsync(directory, background.StillUrl, request.Token);
-        Task<string>? video = background.VideoUrl is { } videoUrl ? PrepareAssetAsync(directory, videoUrl, request.Token) : null;
-        var prepared = new LauncherBackground(await still.ConfigureAwait(false), video is null ? null : await video.ConfigureAwait(false));
+        request.CancelAfter(TimeSpan.FromSeconds(4));
+        LauncherBackground background = _fallback;
+        Task<string>? still = null;
+        Task<string>? video = null;
+        try
+        {
+            background = await Task.Run(ReadBackground, request.Token).WaitAsync(request.Token).ConfigureAwait(false);
+            string directory = cacheDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CollapseLauncher", "Plugins", "AzurPromilia", "Media");
+            still = PrepareAssetAsync(directory, background.StillUrl, request.Token);
+            video = background.VideoUrl is { } videoUrl ? GetVideoDownload(directory, videoUrl) : null;
+            Task ready = video is null ? still : Task.WhenAll(still, video);
+            await ready.WaitAsync(request.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
 
         using (ThisInstanceLock.EnterScope())
         {
             token.ThrowIfCancellationRequested();
-            _background = background;
-            _preparedBackground = prepared;
+            if (still is not null || _preparedBackground is null)
+            {
+                string stillPath = still is { IsCompletedSuccessfully: true } ? still.Result : background.StillUrl;
+                string? videoPath = video is { IsCompletedSuccessfully: true } && Path.IsPathFullyQualified(video.Result)
+                    ? video.Result : null;
+                _background = background;
+                _preparedBackground = new(stillPath, videoPath);
+            }
         }
+        SharedStatic.InstanceLogger.LogInformation("China launcher background prepared in {ElapsedMs:F0} ms.",
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return 0;
+    }
+
+    // Keep a slow video transfer available for the next initialization while the current page opens with its still.
+    private Task<string> GetVideoDownload(string directory, string url)
+    {
+        using (ThisInstanceLock.EnterScope())
+        {
+            if (_videoDownload is { } pending && pending.Url == url && !pending.Download.IsCompleted)
+                return pending.Download;
+
+            Task<string> download = CacheVideoAsync(directory, url);
+            _videoDownload = (url, download);
+            return download;
+        }
+    }
+
+    private async Task<string> CacheVideoAsync(string directory, string url)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        return await PrepareAssetAsync(directory, url, timeout.Token).ConfigureAwait(false);
     }
 
     private async Task<string> PrepareAssetAsync(string directory, string url, CancellationToken token)
@@ -75,9 +114,15 @@ internal sealed partial class OfficialLauncherMedia(string backgroundUrl, string
         ? _fallback
         : LauncherBackgroundCache.Read(findVerifiedLauncherDirectory) ?? _fallback;
 
+    private LauncherBackground GetPreparedBackground()
+    {
+        using (ThisInstanceLock.EnterScope())
+            return _preparedBackground ?? (_background ??= ReadBackground());
+    }
+
     public override void GetBackgroundFlag(out LauncherBackgroundFlag result)
     {
-        LauncherBackground background = Background;
+        LauncherBackground background = GetPreparedBackground();
         result = background.VideoUrl is not null ? LauncherBackgroundFlag.TypeIsVideo | LauncherBackgroundFlag.IsSourceFile
             : background.StillUrl.Length != 0 ? LauncherBackgroundFlag.TypeIsImage | LauncherBackgroundFlag.IsSourceFile
             : LauncherBackgroundFlag.None;
@@ -87,9 +132,7 @@ internal sealed partial class OfficialLauncherMedia(string backgroundUrl, string
 
     public override void GetBackgroundEntries(out nint handle, out int count, out bool isDisposable, out bool isAllocated)
     {
-        LauncherBackground background;
-        using (ThisInstanceLock.EnterScope())
-            background = _preparedBackground ?? (_background ??= ReadBackground());
+        LauncherBackground background = GetPreparedBackground();
         string[] paths = background.VideoUrl is { } video
             ? Path.IsPathFullyQualified(background.StillUrl) && !Path.IsPathFullyQualified(video)
                 ? [background.StillUrl, video] : [video, background.StillUrl]
@@ -122,11 +165,14 @@ internal sealed partial class OfficialLauncherNews(
     protected override async Task<int> InitAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        bool isChina = profile == AzurPromiliaRegion.China.ProfileName;
+        long started = Stopwatch.GetTimestamp();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         request.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
-            LauncherContentSnapshot snapshot = await loadContent(ApiResponseHttpClient, request.Token).ConfigureAwait(false);
+            Task<LauncherContentSnapshot> loading = loadContent(ApiResponseHttpClient, request.Token);
+            LauncherContentSnapshot snapshot = await (isChina ? loading.WaitAsync(request.Token) : loading).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             using (ThisInstanceLock.EnterScope())
             {
@@ -152,6 +198,12 @@ internal sealed partial class OfficialLauncherNews(
         catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException)
         {
             SharedStatic.InstanceLogger.LogWarning(ex, "Could not refresh public launcher content for {Profile}.", profile);
+        }
+        finally
+        {
+            if (isChina)
+                SharedStatic.InstanceLogger.LogInformation("China launcher news prepared in {ElapsedMs:F0} ms.",
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
 
         token.ThrowIfCancellationRequested();

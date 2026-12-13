@@ -11,7 +11,7 @@
     <NativeLib>Shared</NativeLib>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>AzurPromilia</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>Maxing</Authors>
     <Description>Download, update, verify and launch the China, Japan and Taiwan editions of Azur Promilia in Collapse Launcher.</Description>
     <DebugType>embedded</DebugType>
